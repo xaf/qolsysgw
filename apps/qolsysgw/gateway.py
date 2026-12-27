@@ -86,6 +86,7 @@ class QolsysGateway(Mqtt):
         self._state = None
         self._unavailable_task = None
         self._is_unavailable = False
+        self._connection_confirmed = False
         self._redirect_logging()
 
     def _redirect_logging(self):
@@ -140,7 +141,9 @@ class QolsysGateway(Mqtt):
         )
 
         self._state = QolsysState()
+        self._cancel_unavailable_task()
         self._is_unavailable = False
+        self._connection_confirmed = False
         self._schedule_unavailable()
 
         MqttUpdater(
@@ -185,6 +188,7 @@ class QolsysGateway(Mqtt):
 
     async def terminate(self):
         LOGGER.info('Terminating')
+        self._is_terminated = True
         self._cancel_unavailable_task()
 
         if not self._state or not self._factory:
@@ -207,7 +211,6 @@ class QolsysGateway(Mqtt):
                 LOGGER.exception(f"Error setting partition '{partition.id}' "
                                  f"({partition.name}) unavailable")
 
-        self._is_terminated = True
         LOGGER.info('Terminated')
 
     def _set_state_unavailable(self):
@@ -238,7 +241,7 @@ class QolsysGateway(Mqtt):
         async def _mark_unavailable_after_grace():
             try:
                 await asyncio.sleep(grace)
-                if not self._is_terminated:
+                if not self._is_terminated and not self._connection_confirmed:
                     self._set_state_unavailable()
             except asyncio.CancelledError:
                 pass
@@ -247,21 +250,47 @@ class QolsysGateway(Mqtt):
             _mark_unavailable_after_grace()
         )
 
-    async def qolsys_connected_callback(self):
-        LOGGER.debug('Qolsys callback for connection event')
+    def _confirm_connection(self):
+        if self._is_terminated:
+            return
+
+        self._factory.wrap(self._state).configure()
         self._cancel_unavailable_task()
         self._is_unavailable = False
-        self._factory.wrap(self._state).configure()
+        self._connection_confirmed = True
+
+    async def qolsys_connected_callback(self):
+        if self._is_terminated:
+            return
+
+        LOGGER.debug('Qolsys callback for connection event')
+        if self._cfg.disconnect_grace_period <= 0:
+            self._confirm_connection()
+        else:
+            # Wait for the panel to actually respond with a non-error event
+            # (such as INFO/SUMMARY) before cancelling the grace timer and
+            # publishing online, so a connect-then-drop loop cannot mask a
+            # dead or rejected session.
+            self._connection_confirmed = False
 
     async def qolsys_disconnected_callback(self):
         if self._is_terminated:
             return
 
         LOGGER.debug('Qolsys callback for disconnection event')
+        self._connection_confirmed = False
         self._schedule_unavailable()
 
     async def qolsys_event_callback(self, event: QolsysEvent):
+        if self._is_terminated:
+            return
+
         LOGGER.debug(f'Qolsys callback for event: {event}')
+        if not self._connection_confirmed and not isinstance(event, QolsysEventError):
+            try:
+                self._confirm_connection()
+            except:  # noqa: E722
+                LOGGER.exception('Error confirming connection; pursuing')
         await self.mqtt_publish(
             namespace=self._cfg.mqtt_namespace,
             topic=self._cfg.event_topic,

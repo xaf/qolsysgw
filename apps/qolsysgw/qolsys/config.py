@@ -1,4 +1,5 @@
 import logging
+import math
 
 from qolsys.exceptions import QolsysGwConfigIncomplete
 from qolsys.exceptions import QolsysGwConfigError
@@ -138,10 +139,11 @@ class QolsysGatewayConfig(object):
         grace = self.get('disconnect_grace_period')
         if (isinstance(grace, bool) or
                 not isinstance(grace, (int, float)) or
+                not math.isfinite(grace) or
                 grace < 0):
             raise QolsysGwConfigError(
                 "Invalid 'disconnect_grace_period'; must be a non-negative "
-                f"number of seconds, got {grace!r}")
+                f"finite number of seconds, got {grace!r}")
         self._override_config['disconnect_grace_period'] = float(grace)
 
     def get(self, name):
