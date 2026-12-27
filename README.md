@@ -650,6 +650,27 @@ With:
   ```
   </details>
 
+- <details><summary><strong>disconnect_grace_period:</strong>
+  number of seconds to wait before publishing <code>offline</code> to the panel
+  availability topic during startup or after a panel socket disconnection
+  (default: <code>0</code>, immediate). Setting a short grace period (for
+  example <code>15</code>) prevents brief panel TCP reconnects and fast gateway
+  restarts from flapping all Qolsys entities to <code>unavailable</code> in Home
+  Assistant. While the grace period is active, entities remain in their last
+  known state until the panel responds with an event or the grace period
+  expires (note that with <code>mqtt_retain: true</code> after an unclean
+  shutdown such as <code>SIGKILL</code> while the panel is unreachable,
+  retained states may briefly appear <code>online</code> until the grace period
+  elapses).</summary>
+
+  ```yaml
+  qolsys_panel:
+    # ...
+    disconnect_grace_period: 15
+    # ...
+  ```
+  </details>
+
 
 #### Optional configuration related to MQTT & AppDaemon
 

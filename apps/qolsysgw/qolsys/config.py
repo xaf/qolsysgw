@@ -1,4 +1,5 @@
 import logging
+import math
 
 from qolsys.exceptions import QolsysGwConfigIncomplete
 from qolsys.exceptions import QolsysGwConfigError
@@ -40,6 +41,7 @@ class QolsysGatewayConfig(object):
         'default_trigger_command': None,
         'default_sensor_device_class': 'safety',
         'enable_static_sensors_by_default': False,
+        'disconnect_grace_period': 0,
     }
 
     def __init__(self, args=None, check=True):
@@ -133,6 +135,16 @@ class QolsysGatewayConfig(object):
             v = self.get(k)
             if v and not isinstance(v, str):
                 self._override_config[k] = str(v)
+
+        grace = self.get('disconnect_grace_period')
+        if (isinstance(grace, bool) or
+                not isinstance(grace, (int, float)) or
+                not math.isfinite(grace) or
+                grace < 0):
+            raise QolsysGwConfigError(
+                "Invalid 'disconnect_grace_period'; must be a non-negative "
+                f"finite number of seconds, got {grace!r}")
+        self._override_config['disconnect_grace_period'] = float(grace)
 
     def get(self, name):
         value = self._override_config.get(name, self._SENTINEL)
