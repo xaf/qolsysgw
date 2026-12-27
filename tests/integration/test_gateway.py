@@ -153,3 +153,65 @@ class TestIntegrationQolsysGateway(TestQolsysGatewayBase):
             },
             attributes['payload'],
         )
+
+    async def test_integration_gateway_grace_period_skips_startup_offline_flap(self):
+        panel, gw = await self._init_panel_and_gw_and_wait(
+            disconnect_grace_period=0.2,
+        )
+        try:
+            avail_topic = 'homeassistant/alarm_control_panel/qolsys_panel/availability'
+            avail_msgs = [
+                call.args[1] for call in gw.mqtt_publish_func.call_args_list
+                if call.args[0] == avail_topic
+            ]
+            self.assertEqual(['online'], avail_msgs)
+        finally:
+            await gw.terminate()
+            panel.stop()
+
+    async def test_integration_gateway_grace_period_suppresses_brief_disconnect(self):
+        panel, gw = await self._init_panel_and_gw_and_wait(
+            disconnect_grace_period=0.2,
+        )
+        try:
+            avail_topic = 'homeassistant/alarm_control_panel/qolsys_panel/availability'
+            gw.mqtt_publish_func.reset_mock()
+
+            await gw.qolsys_disconnected_callback()
+            await asyncio.sleep(0.05)
+            await gw.qolsys_connected_callback()
+            await asyncio.sleep(0.25)
+
+            avail_msgs = [
+                call.args[1] for call in gw.mqtt_publish_func.call_args_list
+                if call.args[0] == avail_topic
+            ]
+            self.assertNotIn('offline', avail_msgs)
+            self.assertIn('online', avail_msgs)
+        finally:
+            await gw.terminate()
+            panel.stop()
+
+    async def test_integration_gateway_grace_period_marks_offline_after_expiry(self):
+        panel, gw = await self._init_panel_and_gw_and_wait(
+            disconnect_grace_period=0.1,
+        )
+        try:
+            avail_topic = 'homeassistant/alarm_control_panel/qolsys_panel/availability'
+            gw.mqtt_publish_func.reset_mock()
+
+            await gw.qolsys_disconnected_callback()
+            # Repeated disconnect callbacks during the grace period must not
+            # reset the timer indefinitely.
+            await asyncio.sleep(0.05)
+            await gw.qolsys_disconnected_callback()
+            await asyncio.sleep(0.1)
+
+            avail_msgs = [
+                call.args[1] for call in gw.mqtt_publish_func.call_args_list
+                if call.args[0] == avail_topic
+            ]
+            self.assertEqual(['offline'], avail_msgs)
+        finally:
+            await gw.terminate()
+            panel.stop()

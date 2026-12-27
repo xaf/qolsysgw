@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import traceback
 import uuid
@@ -83,6 +84,8 @@ class QolsysGateway(Mqtt):
         self._qolsys_socket = None
         self._factory = None
         self._state = None
+        self._unavailable_task = None
+        self._is_unavailable = False
         self._redirect_logging()
 
     def _redirect_logging(self):
@@ -137,10 +140,8 @@ class QolsysGateway(Mqtt):
         )
 
         self._state = QolsysState()
-        try:
-            self._factory.wrap(self._state).set_unavailable()
-        except:  # noqa: E722
-            LOGGER.exception('Error setting state unavailable; pursuing')
+        self._is_unavailable = False
+        self._schedule_unavailable()
 
         MqttUpdater(
             state=self._state,
@@ -184,12 +185,13 @@ class QolsysGateway(Mqtt):
 
     async def terminate(self):
         LOGGER.info('Terminating')
+        self._cancel_unavailable_task()
 
         if not self._state or not self._factory:
             LOGGER.info('No state or factory, nothing to terminate.')
             return
 
-        self._factory.wrap(self._state).set_unavailable()
+        self._set_state_unavailable()
 
         for partition in self._state.partitions:
             for sensor in partition.sensors:
@@ -208,8 +210,47 @@ class QolsysGateway(Mqtt):
         self._is_terminated = True
         LOGGER.info('Terminated')
 
+    def _set_state_unavailable(self):
+        try:
+            self._factory.wrap(self._state).set_unavailable()
+            self._is_unavailable = True
+        except:  # noqa: E722
+            LOGGER.exception('Error setting state unavailable; pursuing')
+
+    def _cancel_unavailable_task(self):
+        if self._unavailable_task is not None:
+            if not self._unavailable_task.done():
+                self._unavailable_task.cancel()
+            self._unavailable_task = None
+
+    def _schedule_unavailable(self):
+        if self._is_unavailable:
+            return
+
+        grace = self._cfg.disconnect_grace_period
+        if grace <= 0:
+            self._set_state_unavailable()
+            return
+
+        if self._unavailable_task is not None and not self._unavailable_task.done():
+            return
+
+        async def _mark_unavailable_after_grace():
+            try:
+                await asyncio.sleep(grace)
+                if not self._is_terminated:
+                    self._set_state_unavailable()
+            except asyncio.CancelledError:
+                pass
+
+        self._unavailable_task = asyncio.create_task(
+            _mark_unavailable_after_grace()
+        )
+
     async def qolsys_connected_callback(self):
         LOGGER.debug('Qolsys callback for connection event')
+        self._cancel_unavailable_task()
+        self._is_unavailable = False
         self._factory.wrap(self._state).configure()
 
     async def qolsys_disconnected_callback(self):
@@ -217,7 +258,7 @@ class QolsysGateway(Mqtt):
             return
 
         LOGGER.debug('Qolsys callback for disconnection event')
-        self._factory.wrap(self._state).set_unavailable()
+        self._schedule_unavailable()
 
     async def qolsys_event_callback(self, event: QolsysEvent):
         LOGGER.debug(f'Qolsys callback for event: {event}')
